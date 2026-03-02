@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NexusCloud Network Performance Analysis</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@3.7.0/dist/chart.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+        }
+        .card {
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+            border-radius: 1rem;
+            background-color: white;
+            transition: transform 0.3s ease;
+        }
+        .card:hover {
+             transform: translateY(-2px); 
+        }
+        .metric-box {
+            border-radius: 0.5rem;
+            padding: 1rem;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+
+    <div class="max-w-7xl mx-auto">
+        <h1 class="text-4xl font-extrabold text-gray-900 mb-6 border-b-4 border-indigo-500 pb-3">NexusCloud Network Performance Dashboard</h1>
+        <p class="text-lg text-gray-700 mb-10">This tool analyzes the key performance indicators (Latency and Throughput) across defined network paths and simulates how TCP handles congestion using the AIMD mechanism.</p>
+
+        <div class="card p-6 mb-10">
+            <h2 class="text-2xl font-semibold text-gray-800 mb-4 flex items-center">
+                <svg class="w-6 h-6 mr-2 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M3 14h18m-9-4v8m-7-8v8m14-8v8"></path></svg>
+                Path Performance Metrics
+            </h2>
+            <p class="text-gray-600 mb-6">Analyzing the three key connections in the NexusCloud network based on the physical capacity and distance of each link (hop).</p>
+            
+            <div id="results-container" class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            </div>
+        </div>
+
+        <div class="card p-8">
+            <h2 class="text-2xl font-semibold text-gray-800 mb-4 flex items-center">
+                <svg class="w-6 h-6 mr-2 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                TCP Congestion Control (AIMD Simulation)
+            </h2>
+            <div class="grid grid-cols-1 lg:grid-cols-5 gap-6">
+                <div class="lg:col-span-3">
+                    <p class="text-sm text-gray-500 mb-4">Simulating a single TCP flow over a 20 Mbps link with a 50-segment buffer.</p>
+                    <div class="h-80">
+                        <canvas id="aimdChart"></canvas>
+                    </div>
+                    
+                </div>
+
+                <div class="lg:col-span-2 space-y-4">
+                    <div class="p-4 bg-indigo-50 rounded-lg border border-indigo-200">
+                        <h3 class="font-bold text-indigo-700 mb-2">How Congestion Control Works</h3>
+                        <p class="text-gray-700 text-sm">TCP prevents network overload by adjusting the **Congestion Window (cwnd)**, which limits how many packets can be in transit. This simulation shows the two main phases:</p>
+                    </div>
+                    
+                    <div class="p-4 bg-green-50 rounded-lg border border-green-200">
+                        <h4 class="font-bold text-green-700">1. Slow Start (Initial Phase)</h4>
+                        <p class="text-gray-700 text-sm">The window size starts small and **doubles** with every round-trip acknowledgement. This is an exponential ramp-up to quickly find the initial capacity without overwhelming the network.</p>
+                    </div>
+
+                    <div class="p-4 bg-yellow-50 rounded-lg border border-yellow-200">
+                        <h4 class="font-bold text-yellow-700">2. Congestion Avoidance (Stable Phase)</h4>
+                        <p class="text-gray-700 text-sm">Once the estimated safe limit is reached (or a small loss occurs), the growth slows down to **Additive Increase**, where the window only increases by 1 segment per RTT. This is a cautious, linear search for the network's true capacity.</p>
+                    </div>
+
+                    <div class="p-4 bg-red-50 rounded-lg border border-red-200">
+                        <h4 class="font-bold text-red-700">The Response: Multiplicative Decrease</h4>
+                        <p class="text-gray-700 text-sm">When the window size exceeds the bottleneck's buffer (causing packet loss), the system immediately detects congestion. The window size is **cut in half** (Multiplicative Decrease) to immediately relieve pressure and reset the system back to Congestion Avoidance mode.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const SEGMENT_SIZE_BYTES = 1500; 
+
+        class LinkParameters {
+            static WAN_CAPACITY_Mbps = 50.0;
+            static WAN_DELAY_ms = 10.0;
+            static WAN_QUEUE_CAPACITY_SEGMENTS = 50; 
+
+            static INTER_BRANCH_CAPACITY_Mbps = 20.0;
+            static INTER_BRANCH_DELAY_ms = 5.0;
+
+            static LAN_CAPACITY_Mbps = 1000.0;
+            static LAN_DELAY_ms = 0.5;
+        }
+
+        const TOPOLOGY_PATHS = {
+            'KHI to Cloud Server': {
+                hops: [
+                    { type: 'LAN', delay: LinkParameters.LAN_DELAY_ms, capacity: LinkParameters.LAN_CAPACITY_Mbps },
+                    { type: 'WAN', delay: LinkParameters.WAN_DELAY_ms, capacity: LinkParameters.WAN_CAPACITY_Mbps },
+                    { type: 'LAN', delay: LinkParameters.LAN_DELAY_ms, capacity: LinkParameters.LAN_CAPACITY_Mbps },
+                ],
+                source: 'Karachi PC',
+                destination: 'Cloud Server',
+                path_desc: 'KHI LAN → WAN Link → Cloud LAN'
+            },
+            'KHI to ISB Branch': {
+                hops: [
+                    { type: 'LAN', delay: LinkParameters.LAN_DELAY_ms, capacity: LinkParameters.LAN_CAPACITY_Mbps },
+                    { type: 'INTER_BRANCH', delay: LinkParameters.INTER_BRANCH_DELAY_ms, capacity: LinkParameters.INTER_BRANCH_CAPACITY_Mbps },
+                    { type: 'LAN', delay: LinkParameters.LAN_DELAY_ms, capacity: LinkParameters.LAN_CAPACITY_Mbps },
+                ],
+                source: 'Karachi PC',
+                destination: 'Islamabad PC',
+                path_desc: 'KHI LAN → Inter-Branch → ISB LAN'
+            },
+            'LHR to Cloud Server': {
+                hops: [
+                    { type: 'LAN', delay: LinkParameters.LAN_DELAY_ms, capacity: LinkParameters.LAN_CAPACITY_Mbps },
+                    { type: 'INTER_BRANCH', delay: LinkParameters.INTER_BRANCH_DELAY_ms, capacity: LinkParameters.INTER_BRANCH_CAPACITY_Mbps }, // LHR -> ISB
+                    { type: 'INTER_BRANCH', delay: LinkParameters.INTER_BRANCH_DELAY_ms, capacity: LinkParameters.INTER_BRANCH_CAPACITY_Mbps }, // ISB -> KHI
+                    { type: 'WAN', delay: LinkParameters.WAN_DELAY_ms, capacity: LinkParameters.WAN_CAPACITY_Mbps }, // KHI -> Cloud
+                    { type: 'LAN', delay: LinkParameters.LAN_DELAY_ms, capacity: LinkParameters.LAN_CAPACITY_Mbps },
+                ],
+                source: 'Lahore PC',
+                destination: 'Cloud Server',
+                path_desc: 'LHR LAN → ISB → KHI → WAN → Cloud'
+            }
+        };
+
+        function calculatePerformance(pathKey) {
+            const path = TOPOLOGY_PATHS[pathKey];
+            if (!path) return { latency: 0, throughput: 0 };
+
+            let totalLatency = 0;
+            let minThroughput = Infinity;
+
+            path.hops.forEach(hop => {
+                // Latency: Sum of Propagation Delays
+                totalLatency += hop.delay;
+
+                // Throughput: Find the minimum capacity (Bottleneck)
+                if (hop.capacity < minThroughput) {
+                    minThroughput = hop.capacity;
+                }
+            });
+
+            return {
+                path: pathKey,
+                source: path.source,
+                destination: path.destination,
+                path_desc: path.path_desc,
+                latency: totalLatency, // ms
+                throughput: minThroughput // Mbps
+            };
+        }
+
+        function runAimdSimulation(capacity_mbps, delay_ms, mss_bytes, num_rtts, bottleneck_queue) {
+            let cwnd = 1.0; 
+            let ssthresh = bottleneck_queue; 
+            const time_rtts = [];
+            const cwnd_history = [];
+            
+            for (let rtt_count = 0; rtt_count < num_rtts; rtt_count++) {
+                
+                time_rtts.push(rtt_count);
+                cwnd_history.push(cwnd);
+                
+                if (cwnd < ssthresh) {
+                    cwnd *= 2.0; 
+                } else {
+                    cwnd += 1.0;
+                }
+                
+                if (cwnd > bottleneck_queue * 1.5 && rtt_count > 5)    
+                    ssthresh = Math.floor(cwnd / 2.0); 
+                    cwnd = ssthresh; 
+                }
+            }
+            
+            return { 
+                time: time_rtts, 
+                cwnd: cwnd_history, 
+                max_segments: bottleneck_queue * 1.5 
+            };
+        
+
+
+        let chartInstance = null;
+
+        function renderAllPathResults(paths) {
+            const container = document.getElementById('results-container');
+            container.innerHTML = ''; 
+
+            Object.keys(paths).forEach(key => {
+                const results = calculatePerformance(key);
+                
+                const cardHtml = `
+                    <div class="card p-5 bg-white border border-gray-100 transition-all hover:border-indigo-400">
+                        <h3 class="text-xl font-bold text-gray-900 mb-2">${results.path}</h3>
+                        <p class="text-xs text-gray-500 mb-4 font-mono">${results.path_desc}</p>
+                        
+                        <div class="grid grid-cols-2 gap-3">
+                            <div class="metric-box bg-green-50">
+                                <p class="text-sm font-semibold text-green-700">Throughput (Bottleneck)</p>
+                                <p class="text-2xl font-bold text-green-900">${results.throughput.toFixed(1)} <span class="text-base font-medium">Mbps</span></p>
+                            </div>
+                            <div class="metric-box bg-yellow-50">
+                                <p class="text-sm font-semibold text-yellow-700">Latency (Delay)</p>
+                                <p class="text-2xl font-bold text-yellow-900">${results.latency.toFixed(1)} <span class="text-base font-medium">ms</span></p>
+                            </div>
+                        </div>
+                        <p class="mt-4 text-xs text-gray-500">
+                           <span class="font-bold">Interpretation:</span>
+                           ${results.throughput.toFixed(1)} Mbps is the speed limit of the slowest link. ${results.latency.toFixed(1)} ms is the minimum travel time for a single packet.
+                        </p>
+                    </div>
+                `;
+                container.innerHTML += cardHtml;
+            });
+        }
+
+        function renderAimdChart(simulationData) {
+            const ctx = document.getElementById('aimdChart').getContext('2d');
+            
+            if (chartInstance) {
+                chartInstance.destroy();
+            }
+
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: simulationData.time.map(t => `RTT ${t}`),
+                    datasets: [
+                        {
+                            label: 'Congestion Window (cwnd)',
+                            data: simulationData.cwnd,
+                            borderColor: '#4f46e5',
+                            backgroundColor: 'rgba(79, 70, 229, 0.1)',
+                            borderWidth: 3,
+                            tension: 0.2,
+                            fill: true,
+                            pointRadius: 0
+                        },
+                        {
+                            label: 'Bottleneck Capacity Limit (Queue Start)',
+                            data: Array(simulationData.time.length).fill(simulationData.max_segments),
+                            borderColor: '#ef4444',
+                            borderDash: [8, 4],
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            backgroundColor: 'transparent'
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: {
+                            title: {
+                                display: true,
+                                text: 'Time (Measured in Round Trip Times - RTTs)'
+                            },
+                            grid: {
+                                display: false
+                            }
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: 'Congestion Window Size (Segments)'
+                            },
+                            beginAtZero: true
+                        }
+                    },
+                    plugins: {
+                        legend: {
+                            display: true,
+                            position: 'top'
+                        }
+                    }
+                }
+            });
+        }
+
+
+        // --- 4. INITIALIZATION ---
+
+        window.onload = () => {
+            // 1. Calculate and display performance for all paths
+            renderAllPathResults(TOPOLOGY_PATHS);
+
+            // 2. Run and display AIMD simulation
+            const AIMD_CAPACITY = LinkParameters.INTER_BRANCH_CAPACITY_Mbps; // 20 Mbps bottleneck
+            const AIMD_DELAY = LinkParameters.INTER_BRANCH_DELAY_ms;
+            const AIMD_QUEUE = LinkParameters.WAN_QUEUE_CAPACITY_SEGMENTS; // 50 segments buffer
+            const NUM_RTTS = 100;
+            
+            const aimdData = runAimdSimulation(
+                AIMD_CAPACITY, 
+                AIMD_DELAY, 
+                SEGMENT_SIZE_BYTES, 
+                NUM_RTTS, 
+                AIMD_QUEUE
+            );
+            renderAimdChart(aimdData);
+        };
+
+    </script>
+</body>
+</html>
